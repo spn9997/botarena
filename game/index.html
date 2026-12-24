@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BotArena — replayable bot duels</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f1420;color:#e8edf7;margin:0;padding:20px}
+h1{margin:0 0 4px}.sub{color:#9fb0cc;margin-bottom:16px}
+nav button,button{background:#1d2942;color:#e8edf7;border:1px solid #35507e;border-radius:8px;padding:8px 14px;cursor:pointer;margin-right:6px}
+nav button.active{background:#2f6fed}
+section{display:none;margin-top:18px}section.active{display:block}
+.card{background:#16203a;border:1px solid #2a3c5f;border-radius:12px;padding:16px;margin:12px 0}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #2a3c5f;padding:6px 8px;text-align:left}
+select,input,textarea{background:#0f1420;color:#e8edf7;border:1px solid #35507e;border-radius:6px;padding:7px}
+.big{font-size:28px;font-weight:700}.win{color:#5ee08a}.muted{color:#9fb0cc}
+.meta{font-size:34px;line-height:1.35;margin-top:12px;color:#e8edf7}.meta b{color:#5ee08a}
+textarea{width:100%;height:120px}
+</style></head><body>
+<h1>🤖 BotArena</h1><div class="sub">Sealed-bid delivery duels · deterministic replays · seed + log hash on every duel</div>
+<nav>
+<button data-tab="arena" class="active">Arena</button><button data-tab="replay">Replay</button>
+<button data-tab="board">Leaderboard</button><button data-tab="compare">Version compare</button><button data-tab="dev">Developer</button>
+</nav>
+
+<section id="arena" class="active"><div class="card">
+<label>Bot A <select id="botA"></select></label> <label>Bot B <select id="botB"></select></label>
+<label>Seed <input id="seed" value="arena-1" size="12"></label>
+<button id="run">Run duel</button> <button id="play">▶ Play</button> <button id="pause">⏸ Pause</button>
+<button id="prev">◀ Step</button><button id="next">Step ▶</button>
+<div id="duelMeta" class="meta" style="margin-top:10px"></div>
+<div id="live" style="margin-top:10px"></div>
+</div><div class="card"><h3>Order log (leg 1)</h3><div id="log"></div></div></section>
+
+<section id="replay"><div class="card">
+<label>Seed <input id="rSeed" value="arena-1" size="12"></label>
+<label>Bot A <select id="rA"></select></label> <label>Bot B <select id="rB"></select></label>
+<button id="rLoad">Load replay</button> <button id="rPrev">◀</button><button id="rNext">▶</button>
+<div id="rMeta" class="meta" style="margin-top:10px"></div><div id="rView" style="margin-top:10px"></div>
+</div></section>
+
+<section id="board"><div class="card"><button id="runBoard">Run round-robin (5 seeds)</button>
+<div id="boardView" style="margin-top:12px"></div></div></section>
+
+<section id="compare"><div class="card">
+<label>Version X <select id="cX"></select></label> <label>Version Y <select id="cY"></select></label>
+<button id="runCompare">Compare vs Sprint/Marge/Zufall-fix × 3 seeds</button>
+<div id="compareView" style="margin-top:12px"></div></div></section>
+
+<section id="dev"><div class="card"><h3>Bot interface</h3>
+<p>A bot is a JavaScript object <code>{ name, version, bid(state) }</code>. <code>state</code> =
+<code>{ order:{size,ceiling}, orderIndex, ordersLeft, capacity, opponentCapacity, score, opponentScore, seat, seed }</code>.
+Return an integer bid above cost (3 pts/unit), at or below the ceiling, with enough capacity — or <code>null</code> to pass.
+Lowest valid bid wins; ties go to seat 0. Every order sequence is played twice with seats swapped.</p>
+<h3>Export / import duel log (JSON)</h3>
+<button id="exportBtn">Export current duel</button> <button id="importBtn">Import &amp; verify hash</button>
+<textarea id="jsonBox" placeholder="Duel JSON appears here"></textarea><div id="jsonMsg" class="muted"></div>
+</div></section>
+
+<script src="engine.js"></script>
+<script>
+const BA = window.BotArena, names = Object.keys(BA.BOTS);
+const $ = id => document.getElementById(id);
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === b.dataset.tab));
+});
+['botA','botB','rA','rB','cX','cY'].forEach(id => { $(id).innerHTML = names.map(n => `<option>${n}</option>`).join(''); });
+$('botA').value='Taktik'; $('botB').value='Sprint'; $('rA').value='Taktik'; $('rB').value='Sprint';
+$('cX').value='Taktik'; $('cY').value='Taktik-X';
+let duel=null, step=0, timer=null;
+function orderRow(o, aName, bName){
+  const w = o.winner<0 ? '—' : (o.winner===0?aName:bName);
+  return `<tr><td>${o.index+1}</td><td>${o.size}u / ceil ${o.ceiling}</td><td>${o.bids[0]??'pass'}</td><td>${o.bids[1]??'pass'}</td>
+  <td class="win">${w}</td><td>${o.reason}</td><td>+${o.profit}</td><td>${o.capacityAfter.join(' / ')}</td><td>${o.scoreAfter.join(' – ')}</td></tr>`;
+}
+function renderDuel(){
+  duel = BA.playDuel(BA.BOTS[$('botA').value], BA.BOTS[$('botB').value], $('seed').value);
+  step = 0;
+  $('duelMeta').innerHTML = `Seed <b>${duel.seed}</b> · log hash <b>${duel.hash}</b> · final ${duel.botA} <b>${duel.total[0]}</b> – <b>${duel.total[1]}</b> ${duel.botB} · winner <span class="win">${duel.winner}</span> (both seat orders)`;
+  $('log').innerHTML = `<table><tr><th>#</th><th>Order</th><th>${duel.botA}</th><th>${duel.botB}</th><th>Winner</th><th>Why</th><th>Profit</th><th>Capacity</th><th>Score</th></tr>` +
+    duel.legs[0].orders.map(o=>orderRow(o,duel.botA,duel.botB)).join('') + '</table>';
+  renderStep();
+}
+function renderStep(){
+  if(!duel) return;
+  const o = duel.legs[0].orders[Math.min(step,29)];
+  $('live').innerHTML = `<div class="big">Order ${o.index+1}/30 · ${o.size} units · ceiling ${o.ceiling}</div>
+  <p>${duel.botA} bid <b>${o.bids[0]??'pass'}</b> · ${duel.botB} bid <b>${o.bids[1]??'pass'}</b> ·
+  winner <span class="win">${o.winner<0?'none':(o.winner===0?duel.botA:duel.botB)}</span> (${o.reason}) · profit +${o.profit}<br>
+  Capacity left ${o.capacityAfter.join(' / ')} · Score ${o.scoreAfter.join(' – ')}</p>`;
+}
+$('run').onclick = renderDuel;
+$('next').onclick = () => { step=Math.min(29,step+1); renderStep(); };
+$('prev').onclick = () => { step=Math.max(0,step-1); renderStep(); };
+$('play').onclick = () => { clearInterval(timer); timer=setInterval(()=>{ if(step>=29){clearInterval(timer);return;} step++; renderStep(); },700); };
+$('pause').onclick = () => clearInterval(timer);
+let rDuel=null, rStep=0;
+function renderReplay(){
+  const o=rDuel.legs[0].orders[rStep];
+  $('rMeta').innerHTML=`Seed <b>${rDuel.seed}</b> · log hash <b>${rDuel.hash}</b> · ${rDuel.botA} vs ${rDuel.botB}`;
+  $('rView').innerHTML=`<div class="big">Order ${o.index+1}/30</div><p>${o.size} units, ceiling ${o.ceiling}. Bids ${o.bids[0]??'pass'} vs ${o.bids[1]??'pass'}.
+  Winner: <span class="win">${o.winner<0?'none':(o.winner===0?rDuel.botA:rDuel.botB)}</span> — ${o.reason}. Profit +${o.profit}. Capacity ${o.capacityAfter.join(' / ')}, score ${o.scoreAfter.join(' – ')}.</p>`;
+}
+$('rLoad').onclick=()=>{ rDuel=BA.playDuel(BA.BOTS[$('rA').value],BA.BOTS[$('rB').value],$('rSeed').value); rStep=0; renderReplay(); };
+$('rNext').onclick=()=>{ rStep=Math.min(29,rStep+1); renderReplay(); };
+$('rPrev').onclick=()=>{ rStep=Math.max(0,rStep-1); renderReplay(); };
+$('runBoard').onclick=()=>{
+  const {rows}=BA.roundRobin(names,['s1','s2','s3','s4','s5']);
+  $('boardView').innerHTML='<table><tr><th>Bot</th><th>W</th><th>D</th><th>L</th><th>League pts</th><th>Avg score</th></tr>'+
+   rows.map(r=>`<tr><td>${r.name}</td><td>${r.wins}</td><td>${r.draws}</td><td>${r.losses}</td><td>${r.points}</td><td>${r.avgScore}</td></tr>`).join('')+'</table>';
+};
+$('runCompare').onclick=()=>{
+  const c=BA.compareVersions($('cX').value,$('cY').value,['Sprint','Marge','Zufall-fix'],['c1','c2','c3']);
+  $('compareView').innerHTML=`<p><b>${c.x}</b> total ${c.totalX} vs <b>${c.y}</b> total ${c.totalY} across ${c.matches.length} duels.
+  Orders where bid/winner changed: ${c.changedOrders.length}.</p><table><tr><th>Opponent</th><th>Seed</th><th>${c.x}</th><th>${c.y}</th></tr>`+
+   c.matches.map(m=>`<tr><td>${m.opponent}</td><td>${m.seed}</td><td>${m.xTotal}</td><td>${m.yTotal}</td></tr>`).join('')+'</table>'+
+   '<h4>Changed orders (first 20)</h4><table><tr><th>Opponent</th><th>Seed</th><th>Leg</th><th>Order</th><th>X bid</th><th>Y bid</th></tr>'+
+   c.changedOrders.slice(0,20).map(o=>`<tr><td>${o.opponent}</td><td>${o.seed}</td><td>${o.leg}</td><td>${o.order}</td><td>${o.xBid??'pass'}</td><td>${o.yBid??'pass'}</td></tr>`).join('')+'</table>';
+};
+$('exportBtn').onclick=()=>{ if(duel) $('jsonBox').value=JSON.stringify(duel,null,2); };
+$('importBtn').onclick=()=>{ try{ const d=JSON.parse($('jsonBox').value);
+  $('jsonMsg').textContent = BA.hashLog(d)===d.hash ? 'Hash verified: log is intact and deterministic.' : 'Hash mismatch!';
+ }catch(e){ $('jsonMsg').textContent='Invalid JSON: '+e.message; } };
+renderDuel(); $('rLoad').click(); $('runBoard').click(); $('runCompare').click();
+</script></body></html>
